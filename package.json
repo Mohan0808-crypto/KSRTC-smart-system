@@ -1,0 +1,8 @@
+{
+  "name": "ksrtc-unified-app",
+  "private": true,
+  "scripts": {
+    "start:all": "flutter build web --release && npm --prefix backend start",
+    "start:backend": "npm --prefix backend start"
+  }
+}

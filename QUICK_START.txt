@@ -1,0 +1,114 @@
+╔════════════════════════════════════════════════════════════════════╗
+║          DEPOT LOGIN - QUICK START GUIDE                          ║
+╚════════════════════════════════════════════════════════════════════╝
+
+🚀 TO TEST DEPOT LOGIN:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. Make sure backend is running:
+   ✅ Should be at D:\SRP\backend on port 3000
+
+2. Start Flutter app:
+   flutter run -d windows
+
+3. Choose "Depot Admin" role
+
+4. LOGIN WITH ANY OF THESE:
+   
+   Username: admin_bangalore    |  Depot Location: Bangalore
+   Username: admin_mysore       |  Depot Location: Mysore
+   Username: admin_bidadi       |  Depot Location: Bidadi
+   Username: admin_harohalli    |  Depot Location: Harohalli
+   
+   (Or any other from the list - all have password: admin123)
+
+5. Click Login → Should show dashboard!
+
+
+✅ WHAT YOU'LL SEE:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Dashboard with:
+  📅 Today's Schedule - buses departing today
+  👥 Drivers - assigned drivers for your location
+  🚌 Buses - available buses at your depot
+  ⏰ Upcoming Buses - toggle to see only next 3 hours
+  ⏱️ Countdown Timers - "Departs in 45 minutes"
+
+
+💡 KEY FIXES MADE:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✅ Depot dropdown now populates during login
+✅ All 12 depot admins can login
+✅ Better error messages if location not selected
+✅ Upcoming buses feature working
+✅ Real-time countdown timers
+✅ Time-based bus filtering
+
+
+🔐 CREDENTIALS:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Username: admin_bangalore       Password: admin123
+Username: admin_mysore          Password: admin123
+Username: admin_bidadi          Password: admin123
+Username: admin_ramanagara      Password: admin123
+Username: admin_kolar           Password: admin123
+Username: admin_hosur           Password: admin123
+Username: admin_kollegal        Password: admin123
+Username: admin_maddur          Password: admin123
+Username: admin_srirangapatna   Password: admin123
+Username: admin_malavalli       Password: admin123
+Username: admin_kanakapura      Password: admin123
+Username: admin_harohalli       Password: admin123
+
+
+📞 TROUBLESHOOTING:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+❓ Depot dropdown is empty?
+✅ Make sure backend is running on port 3000
+✅ Test: curl http://localhost:3000/api/depots
+
+❓ Login fails with "Invalid credentials"?
+✅ Check username matches location
+   (admin_bangalore must select Bangalore)
+✅ Password is always: admin123
+✅ Make sure location is selected from dropdown
+
+❓ No schedules showing after login?
+✅ Check Flutter console for errors
+✅ Try with admin_bangalore (has most data)
+
+❓ Dashboard shows but no buses?
+✅ Some depots have fewer schedules
+✅ Try admin_bangalore or admin_harohalli
+✅ Check if schedules exist in database
+
+
+🔍 TEST COMMANDS:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Quick test of all logins
+node backend/DEPOT_LOGIN_CREDENTIALS.js
+
+# Verify backend is running
+Test-NetConnection -ComputerName localhost -Port 3000
+
+# Check depot list loads
+curl http://localhost:3000/api/depots
+
+
+✅ STATUS: Ready to test!
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✅ Backend: Running and responding
+✅ Depot endpoints: Public and functional  
+✅ All 12 credentials: Active
+✅ Flutter app: Updated and ready
+✅ Database: Populated and synced
+✅ Upcoming buses: Working with timers
+
+
+Ready to test! Try login with any credentials above.

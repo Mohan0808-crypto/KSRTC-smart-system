@@ -1,0 +1,87 @@
+name: ksrtc_smart_transport
+description: A comprehensive KSRTC Smart Transportation System with real-time tracking, journey planning, and multi-role management.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  
+  # UI & Design
+  cupertino_icons: ^1.0.2
+  google_fonts: ^6.1.0
+  flutter_svg: ^2.0.9
+  lottie: ^3.0.0
+  video_player: ^2.8.2
+  
+  # State Management
+  provider: ^6.1.1
+  get: ^4.6.6
+  
+  # Maps & Location
+  google_maps_flutter: ^2.5.0
+  geolocator: ^10.1.0
+  geocoding: ^2.1.1
+  flutter_polyline_points: ^2.0.0
+  flutter_map: ^6.1.0
+  latlong2: ^0.9.0
+  
+  # Database & Backend
+  mysql1: ^0.20.0
+  http: ^1.1.2
+  dio: ^5.4.0
+  
+  # Storage
+  shared_preferences: ^2.2.2
+  sqflite: ^2.3.0
+  
+  # Date & Time
+  intl: ^0.19.0
+  
+  # Authentication
+  # firebase_auth: ^4.15.3
+  # firebase_core: ^2.24.2
+  
+  # Real-time updates
+  socket_io_client: ^2.0.3
+  
+  # UI Components
+  flutter_slidable: ^3.0.1
+  carousel_slider: ^4.2.1
+  shimmer: ^3.0.0
+  flutter_rating_bar: ^4.0.1
+  
+  # Utilities
+  url_launcher: ^6.2.2
+  image_picker: ^1.0.5
+  permission_handler: ^11.1.0
+  connectivity_plus: ^5.0.2
+  flutter_local_notifications: ^17.0.0
+  flutter_plugin_android_lifecycle: 2.0.17
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  
+  assets:
+    - assets/images/
+    - assets/icons/
+    - assets/lottie/
+    - assets/data/
+    - assets/videos/
+  
+  # fonts:
+  #   - family: Poppins
+  #     fonts:
+  #       - asset: assets/fonts/Poppins-Regular.ttf
+  #       - asset: assets/fonts/Poppins-Bold.ttf
+  #         weight: 700
+  #       - asset: assets/fonts/Poppins-SemiBold.ttf
+  #         weight: 600
