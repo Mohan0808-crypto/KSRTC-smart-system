@@ -62,7 +62,10 @@ router.get('/overview', auth, roleAuth('depot_admin', 'super_admin'), async (req
 // Get all drivers for a depot
 router.get('/drivers', auth, roleAuth('depot_admin', 'super_admin'), async (req, res) => {
   try {
-    const depotId = req.user.depot_id || req.query.depot_id;
+    const depotId = req.user.depot_id || req.query.depot_id || req.query.depotId;
+    if (!depotId) {
+      return res.status(400).json({ success: false, message: 'depot_id is required' });
+    }
     const assignedDate = req.query.assigned_date || new Date().toISOString().slice(0, 10);
 
     const [drivers] = await db.query(`
@@ -77,7 +80,7 @@ router.get('/drivers', auth, roleAuth('depot_admin', 'super_admin'), async (req,
       LEFT JOIN driver_assignments da ON s.id = da.schedule_id AND da.assigned_date = ?
       LEFT JOIN buses b ON s.bus_id = b.id
       LEFT JOIN routes r ON s.route_id = r.id
-      WHERE u.depot_id = ? AND u.role = 'driver'
+      WHERE u.depot_id = ? AND LOWER(COALESCE(u.role, '')) = 'driver'
       GROUP BY u.id
       ORDER BY u.full_name
     `, [depotId, assignedDate, depotId]);
@@ -427,7 +430,7 @@ router.post('/drivers', auth, roleAuth('depot_admin', 'super_admin'), async (req
     const depotId = req.user.depot_id || req.body.depot_id;
     const { username, full_name, phone, email, password } = req.body;
 
-    if (!username || !full_name || !phone || !email || !password) {
+    if (!username || !full_name || !phone || !email || !password || !depotId) {
       return res.status(400).json({ success: false, error: 'All fields required' });
     }
 

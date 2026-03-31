@@ -82,34 +82,58 @@ router.post('/login',
       }
 
       const { username, password, role, depotLocation } = req.body;
-      console.log('Extracted credentials:', { username, role });
+      const loginId = (username || '').toString().trim();
+      console.log('Extracted credentials:', { username: loginId, role });
 
       // Normalize frontend role and map to DB enum
       const normalizedRole = role.toString().toLowerCase();
       const dbRole = normalizedRole === 'depot' ? 'depot_admin' : normalizedRole;
       console.log('Normalized role:', normalizedRole, 'DB role:', dbRole);
 
-      // Query user by username and role
+      // Query user by identifier and role (case-insensitive role match)
+      // Supports username, email, phone, or numeric user id.
       const [users] = await db.query(
-        'SELECT * FROM users WHERE username = ? AND role = ?',
-        [username, dbRole]
+        `SELECT *
+         FROM users
+         WHERE LOWER(role) = LOWER(?)
+           AND (
+             username = ?
+             OR email = ?
+             OR phone = ?
+             OR CAST(id AS CHAR) = ?
+           )
+         LIMIT 1`,
+        [dbRole, loginId, loginId, loginId, loginId]
       );
       console.log('Query result - Users found:', users.length);
 
       if (users.length === 0) {
-        console.log('No user found with username:', username, 'and role:', normalizedRole);
+        console.log('No user found with identifier:', loginId, 'and role:', normalizedRole);
         return res.status(401).json({ success: false, error: 'Invalid credentials' });
       }
 
       const user = users[0];
       console.log('User found:', { id: user.id, username: user.username, role: user.role });
 
-      // Verify password against password_hash column
-      const validPassword = await bcrypt.compare(password, user.password_hash);
+      // Support both legacy (plain password column) and current (bcrypt password_hash) user records.
+      const storedPassword = ((user.password_hash ?? user.password) || '').toString();
+      let validPassword = false;
+
+      if (!storedPassword) {
+        console.log('No password found for user identifier:', loginId);
+        return res.status(401).json({ success: false, error: 'Invalid credentials' });
+      }
+
+      if (storedPassword.startsWith('$2a$') || storedPassword.startsWith('$2b$') || storedPassword.startsWith('$2y$')) {
+        validPassword = await bcrypt.compare(password, storedPassword);
+      } else {
+        validPassword = password === storedPassword;
+      }
+
       console.log('Password validation result:', validPassword);
       
       if (!validPassword) {
-        console.log('Invalid password for user:', username);
+        console.log('Invalid password for user identifier:', loginId);
         return res.status(401).json({ success: false, error: 'Invalid credentials' });
       }
 

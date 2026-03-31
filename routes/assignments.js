@@ -3,17 +3,84 @@ const router = express.Router();
 const { auth, roleAuth } = require('../middleware/auth');
 const db = require('../config/database');
 
+function normalizePlate(value) {
+  return (value || '').toString().trim().toUpperCase();
+}
+
+function formatKaPlate(num) {
+  const safeNum = Number(num);
+  if (!Number.isFinite(safeNum)) return null;
+  return `KA-${safeNum}`;
+}
+
+async function ensureBusHasTrackablePlate(busId, driverId) {
+  const [rows] = await db.query(
+    `SELECT b.id, b.bus_number, b.number_plate, b.driver_id,
+            u.username
+     FROM buses b
+     LEFT JOIN users u ON u.id = ?
+     WHERE b.id = ?
+     LIMIT 1`,
+    [driverId || null, busId]
+  );
+
+  if (!rows || rows.length === 0) return;
+
+  const bus = rows[0];
+  const existingPlate = normalizePlate(bus.number_plate);
+  if (existingPlate) return;
+
+  const username = (bus.username || '').toString().trim().toLowerCase();
+  let candidate = null;
+
+  if (username === 'driver1') {
+    candidate = 'KA-5001';
+  } else if (username === 'driver2') {
+    candidate = 'KA-5002';
+  } else {
+    const busNo = normalizePlate(bus.bus_number);
+    if (busNo) {
+      candidate = busNo;
+    } else {
+      candidate = formatKaPlate(5000 + Number(bus.id || 0));
+    }
+  }
+
+  if (!candidate) {
+    candidate = formatKaPlate(9000 + Number(bus.id || 0));
+  }
+
+  const [exists] = await db.query(
+    'SELECT id FROM buses WHERE number_plate = ? AND id <> ? LIMIT 1',
+    [candidate, bus.id]
+  );
+
+  const finalPlate = exists && exists.length > 0
+    ? formatKaPlate(9000 + Number(bus.id || 0))
+    : candidate;
+
+  await db.query(
+    'UPDATE buses SET number_plate = ? WHERE id = ?',
+    [finalPlate, bus.id]
+  );
+}
+
 // Get driver's upcoming assignments with stops for non-express routes
 router.get('/driver/assignments', auth, async (req, res) => {
   try {
     const driverId = req.user.id;
-    const depotId = req.user.depot_id;
+    const includeAllDays = ['1', 'true', 'yes'].includes(
+      String(req.query.include_all_days || '').toLowerCase()
+    );
+    const dateFilterClause = includeAllDays
+      ? ''
+      : 'AND da.assigned_date >= CURDATE()';
     
     const [assignments] = await db.query(`
       SELECT da.id as assignment_id,
-        da.driver_id, da.assigned_date, da.status,
+        da.driver_id, da.schedule_id, da.bus_id, da.assigned_date, da.status,
         s.id as schedule_id, s.departure_time, s.arrival_time,
-        b.bus_number, b.bus_type, b.capacity,
+        b.bus_number, b.number_plate, b.bus_type, b.capacity,
         r.id as route_id, r.origin, r.destination, r.distance, r.estimated_duration,
         bt.status as tracking_status, bt.current_location_name,
         COUNT(DISTINCT rs.id) as total_stops
@@ -24,11 +91,11 @@ router.get('/driver/assignments', auth, async (req, res) => {
       LEFT JOIN bus_tracking bt ON b.id = bt.bus_id AND s.id = bt.schedule_id
       LEFT JOIN route_stops rs ON r.id = rs.route_id
       WHERE da.driver_id = ? 
-        AND da.assigned_date >= CURDATE()
+        ${dateFilterClause}
       GROUP BY da.id, da.driver_id, da.assigned_date, da.status, s.id, s.departure_time, s.arrival_time,
-               b.bus_number, b.bus_type, b.capacity, r.id, r.origin, r.destination, r.distance, r.estimated_duration,
+               b.bus_number, b.number_plate, b.bus_type, b.capacity, r.id, r.origin, r.destination, r.distance, r.estimated_duration,
                bt.status, bt.current_location_name
-      ORDER BY da.assigned_date, s.departure_time
+      ORDER BY (DATE(da.assigned_date) = CURDATE()) DESC, da.assigned_date DESC, s.departure_time ASC
     `, [driverId]);
     
     // For each non-express route, fetch all stops
@@ -274,6 +341,12 @@ router.post('/assign', auth, roleAuth('depot_admin'), async (req, res) => {
         SET driver_id = ?, bus_id = ?, depot_id = ?
         WHERE id = ?
       `, [driver_id, bus_id, targetDepotId, existing[0].id]);
+
+      await db.query(
+        'UPDATE buses SET driver_id = ? WHERE id = ?',
+        [driver_id, bus_id]
+      );
+      await ensureBusHasTrackablePlate(bus_id, driver_id);
       
       return res.json({ 
         success: true, 
@@ -287,6 +360,12 @@ router.post('/assign', auth, roleAuth('depot_admin'), async (req, res) => {
       INSERT INTO driver_assignments (driver_id, schedule_id, bus_id, depot_id, assigned_date)
       VALUES (?, ?, ?, ?, ?)
     `, [driver_id, schedule_id, bus_id, targetDepotId, assigned_date]);
+
+    await db.query(
+      'UPDATE buses SET driver_id = ? WHERE id = ?',
+      [driver_id, bus_id]
+    );
+    await ensureBusHasTrackablePlate(bus_id, driver_id);
     
     res.json({ 
       success: true, 

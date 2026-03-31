@@ -10,7 +10,7 @@ router.get('/', async (req, res) => {
     let query = `
       SELECT d.*, 
         COUNT(DISTINCT u.id) as total_drivers,
-        COUNT(DISTINCT IF(u.role = 'driver', u.id, NULL)) as active_drivers,
+        COUNT(DISTINCT IF(LOWER(COALESCE(u.role, '')) = 'driver', u.id, NULL)) as active_drivers,
         COUNT(DISTINCT s.id) as today_buses
       FROM depots d
       LEFT JOIN users u ON d.id = u.depot_id
@@ -44,7 +44,7 @@ router.get('/:depotId', auth, async (req, res) => {
     const [depot] = await db.query(`
       SELECT d.*, 
         COUNT(DISTINCT u.id) as total_drivers,
-        COUNT(DISTINCT IF(u.role = 'driver', u.id, NULL)) as active_drivers,
+        COUNT(DISTINCT IF(LOWER(COALESCE(u.role, '')) = 'driver', u.id, NULL)) as active_drivers,
         COUNT(DISTINCT s.id) as scheduled_buses
       FROM depots d
       LEFT JOIN users u ON d.id = u.depot_id

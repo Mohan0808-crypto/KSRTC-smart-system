@@ -124,11 +124,29 @@ router.get('/', auth, async (req, res) => {
 router.get('/locations/available', auth, async (req, res) => {
   try {
     const [locations] = await db.query(`
-      SELECT DISTINCT COALESCE(rs.stop_name, r.origin, r.destination) as location
-      FROM schedules s
-      LEFT JOIN routes r ON s.route_id = r.id
-      LEFT JOIN route_stops rs ON r.route_id = rs.route_id
-      WHERE s.is_active = TRUE
+      SELECT DISTINCT location
+      FROM (
+        SELECT TRIM(r.origin) AS location
+        FROM schedules s
+        INNER JOIN routes r ON s.route_id = r.id
+        WHERE s.is_active = TRUE
+
+        UNION
+
+        SELECT TRIM(r.destination) AS location
+        FROM schedules s
+        INNER JOIN routes r ON s.route_id = r.id
+        WHERE s.is_active = TRUE
+
+        UNION
+
+        SELECT TRIM(rs.stop_name) AS location
+        FROM schedules s
+        INNER JOIN routes r ON s.route_id = r.id
+        INNER JOIN route_stops rs ON rs.route_id = r.id
+        WHERE s.is_active = TRUE
+      ) AS all_locations
+      WHERE location IS NOT NULL AND location <> ''
       ORDER BY location ASC
     `);
 
@@ -136,6 +154,135 @@ router.get('/locations/available', auth, async (req, res) => {
   } catch (error) {
     console.error('Get locations error:', error);
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Match route by origin/destination and return distance preview
+router.get('/routes/match', auth, async (req, res) => {
+  try {
+    const origin = (req.query.origin || '').toString().trim();
+    const destination = (req.query.destination || '').toString().trim();
+
+    if (!origin || !destination) {
+      return res.status(400).json({
+        success: false,
+        error: 'origin and destination are required',
+      });
+    }
+
+    let [routes] = await db.query(
+      `SELECT id, route_id, route_name, origin, destination, distance, estimated_duration
+       FROM routes
+       WHERE LOWER(TRIM(origin)) = LOWER(TRIM(?))
+         AND LOWER(TRIM(destination)) = LOWER(TRIM(?))
+       ORDER BY id ASC
+       LIMIT 1`,
+      [origin, destination]
+    );
+
+    if (routes.length === 0) {
+      [routes] = await db.query(
+        `SELECT id, route_id, route_name, origin, destination, distance, estimated_duration
+         FROM routes
+         WHERE LOWER(origin) LIKE LOWER(?)
+           AND LOWER(destination) LIKE LOWER(?)
+         ORDER BY distance ASC, id ASC
+         LIMIT 1`,
+        [`%${origin}%`, `%${destination}%`]
+      );
+    }
+
+    if (routes.length === 0) {
+      return res.status(404).json({ success: false, error: 'No route found for selected locations' });
+    }
+
+    return res.json({ success: true, data: routes[0] });
+  } catch (error) {
+    console.error('Route match error:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Apply driver route plan to a schedule (origin/destination + mode)
+router.post('/:id/route-plan', auth, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const driverId = req.user.id;
+    const origin = (req.body.origin || '').toString().trim();
+    const destination = (req.body.destination || '').toString().trim();
+    const routeModeRaw = (req.body.route_mode || 'NORMAL').toString().trim().toUpperCase();
+    const routeMode = routeModeRaw === 'EXPRESS' ? 'EXPRESS' : 'NORMAL';
+
+    if (!origin || !destination) {
+      return res.status(400).json({ success: false, error: 'origin and destination are required' });
+    }
+
+    const [scheduleRows] = await db.query(
+      `SELECT s.id, s.bus_id, s.driver_id
+       FROM schedules s
+       LEFT JOIN driver_assignments da ON da.schedule_id = s.id
+       WHERE s.id = ? AND (s.driver_id = ? OR da.driver_id = ?)
+       ORDER BY da.id DESC
+       LIMIT 1`,
+      [id, driverId, driverId]
+    );
+
+    if (scheduleRows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Schedule not found for this driver' });
+    }
+
+    let [routes] = await db.query(
+      `SELECT id, route_id, route_name, origin, destination, distance, estimated_duration
+       FROM routes
+       WHERE LOWER(TRIM(origin)) = LOWER(TRIM(?))
+         AND LOWER(TRIM(destination)) = LOWER(TRIM(?))
+       ORDER BY id ASC
+       LIMIT 1`,
+      [origin, destination]
+    );
+
+    if (routes.length === 0) {
+      [routes] = await db.query(
+        `SELECT id, route_id, route_name, origin, destination, distance, estimated_duration
+         FROM routes
+         WHERE LOWER(origin) LIKE LOWER(?)
+           AND LOWER(destination) LIKE LOWER(?)
+         ORDER BY distance ASC, id ASC
+         LIMIT 1`,
+        [`%${origin}%`, `%${destination}%`]
+      );
+    }
+
+    if (routes.length === 0) {
+      return res.status(404).json({ success: false, error: 'No route found for selected locations' });
+    }
+
+    const route = routes[0];
+    const schedule = scheduleRows[0];
+
+    await db.query('UPDATE schedules SET route_id = ? WHERE id = ?', [route.id, id]);
+
+    if (schedule.bus_id) {
+      await db.query('UPDATE buses SET bus_type = ? WHERE id = ?', [routeMode, schedule.bus_id]);
+    }
+
+    return res.json({
+      success: true,
+      message: 'Route plan applied successfully',
+      data: {
+        schedule_id: Number(id),
+        route_id: route.id,
+        route_name: route.route_name,
+        origin: route.origin,
+        destination: route.destination,
+        distance: route.distance,
+        estimated_duration: route.estimated_duration,
+        route_mode: routeMode,
+      },
+    });
+  } catch (error) {
+    console.error('Apply route plan error:', error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -227,58 +374,113 @@ router.get('/my-today', auth, async (req, res) => {
     const assignedDate = req.query.date || new Date().toISOString().slice(0, 10);
     
     console.log(`\n📋 Fetching driver schedules for driver ${driverId}, date ${assignedDate}`);
-    
-    // First, get all driver assignments for this date
-    const [assignments] = await db.query(`
-      SELECT * FROM driver_assignments
-      WHERE driver_id = ? AND DATE(assigned_date) = ?
-      ORDER BY id
-    `, [driverId, assignedDate]);
-    
-    console.log(`✅ Found ${assignments.length} assignments for driver`);
-    
-    if (assignments.length === 0) {
-      return res.json({ success: true, data: [] });
+
+    let [rows] = await db.query(`
+      SELECT
+        da.id AS assignment_id,
+        da.schedule_id,
+        da.status,
+        COALESCE(b.crowd_level, 0) AS crowd_level,
+        da.started_at AS actual_departure_time,
+        da.completed_at AS actual_arrival_time,
+        da.assigned_date,
+        s.id,
+        s.route_id,
+        COALESCE(s.bus_id, da.bus_id) AS bus_id,
+        s.driver_id,
+        COALESCE(s.depot_id, da.depot_id) AS depot_id,
+        s.departure_time,
+        s.arrival_time,
+        s.days_of_week,
+        s.is_active,
+        r.origin,
+        r.destination,
+        r.distance,
+        r.route_name,
+        (
+          SELECT COUNT(*)
+          FROM route_stops rs
+          WHERE rs.route_id = s.route_id
+        ) AS total_stops,
+        (
+          SELECT rs2.stop_name
+          FROM route_stops rs2
+          WHERE rs2.route_id = s.route_id
+            AND rs2.stop_order > 1
+          ORDER BY rs2.stop_order ASC
+          LIMIT 1
+        ) AS next_stop_name,
+        b.bus_number,
+        b.number_plate,
+        b.bus_type,
+        b.current_lat,
+        b.current_lng
+      FROM driver_assignments da
+      LEFT JOIN schedules s ON da.schedule_id = s.id
+      LEFT JOIN routes r ON s.route_id = r.id
+      LEFT JOIN buses b ON COALESCE(s.bus_id, da.bus_id) = b.id
+      WHERE da.driver_id = ?
+        AND (
+          DATE(da.assigned_date) = ?
+          OR LEFT(CAST(da.assigned_date AS CHAR), 10) = ?
+        )
+      ORDER BY s.departure_time, da.id
+    `, [driverId, assignedDate, assignedDate]);
+
+    if (!rows || rows.length === 0) {
+      const [scheduleFallbackRows] = await db.query(`
+        SELECT
+          NULL AS assignment_id,
+          s.id AS schedule_id,
+          'ASSIGNED' AS status,
+          0 AS crowd_level,
+          NULL AS actual_departure_time,
+          NULL AS actual_arrival_time,
+          ? AS assigned_date,
+          s.id,
+          s.route_id,
+          s.bus_id,
+          s.driver_id,
+          s.depot_id,
+          s.departure_time,
+          s.arrival_time,
+          s.days_of_week,
+          s.is_active,
+          r.origin,
+          r.destination,
+          r.distance,
+          r.route_name,
+          (
+            SELECT COUNT(*)
+            FROM route_stops rs
+            WHERE rs.route_id = s.route_id
+          ) AS total_stops,
+          (
+            SELECT rs2.stop_name
+            FROM route_stops rs2
+            WHERE rs2.route_id = s.route_id
+              AND rs2.stop_order > 1
+            ORDER BY rs2.stop_order ASC
+            LIMIT 1
+          ) AS next_stop_name,
+          b.bus_number,
+          b.number_plate,
+          b.bus_type,
+          b.current_lat,
+          b.current_lng
+        FROM schedules s
+        LEFT JOIN routes r ON s.route_id = r.id
+        LEFT JOIN buses b ON s.bus_id = b.id
+        WHERE s.driver_id = ?
+          AND s.is_active = 1
+        ORDER BY s.departure_time, s.id
+      `, [assignedDate, driverId]);
+
+      rows = scheduleFallbackRows || [];
     }
-    
-    // Get schedule and route details for each assignment
-    const schedules = [];
-    for (const assignment of assignments) {
-      try {
-        const [schedule] = await db.query(`
-          SELECT s.*, r.origin, r.destination, r.distance, r.route_name,
-                 b.bus_number, b.number_plate, b.bus_type, b.current_lat, b.current_lng
-          FROM schedules s
-          LEFT JOIN routes r ON s.route_id = r.id
-          LEFT JOIN buses b ON s.bus_id = b.id
-          WHERE s.id = ?
-        `, [assignment.schedule_id]);
-        
-        if (schedule && schedule.length > 0) {
-          schedules.push({
-            assignment_id: assignment.id,
-            schedule_id: assignment.schedule_id,
-            status: assignment.status,
-            crowd_level: assignment.crowd_level,
-            actual_departure_time: assignment.actual_departure_time,
-            actual_arrival_time: assignment.actual_arrival_time,
-            ...schedule[0]
-          });
-        }
-      } catch (e) {
-        console.error(`Error loading schedule ${assignment.schedule_id}:`, e.message);
-      }
-    }
-    
-    // Sort by departure time
-    schedules.sort((a, b) => {
-      const timeA = a.departure_time?.toString() || '';
-      const timeB = b.departure_time?.toString() || '';
-      return timeA.localeCompare(timeB);
-    });
-    
-    console.log(`✅ Loaded ${schedules.length} complete schedule details`);
-    res.json({ success: true, data: schedules });
+
+    console.log(`✅ Loaded ${rows.length} schedule row(s) for driver`);
+    res.json({ success: true, data: rows });
   } catch (error) {
     console.error('❌ Get driver schedules error:', error);
     res.status(500).json({ success: false, error: error.message });
@@ -430,21 +632,33 @@ router.post('/:id/start', auth, async (req, res) => {
     
     const assignment = assignments[0];
     const busId = assignment.bus_id || bus_id;
+    const assignmentStatus = (assignment.status || '').toString().toUpperCase();
     
     console.log(`📝 Found assignment: ${assignment.id}, Bus ID: ${busId}`);
-    
-    // Update assignment status to IN_PROGRESS
-    await db.query(`
-      UPDATE driver_assignments 
-      SET status = 'IN_PROGRESS', started_at = NOW()
-      WHERE id = ?
-    `, [assignment.id]);
 
-    console.log(`✅ Updated assignment status to IN_PROGRESS`);
+    if (assignmentStatus === 'COMPLETED') {
+      return res.status(409).json({
+        success: false,
+        error: 'Trip is already completed and cannot be started again',
+      });
+    }
+    
+    // Update assignment status only once; keep original start time on retries.
+    if (assignmentStatus !== 'IN_PROGRESS') {
+      await db.query(`
+        UPDATE driver_assignments 
+        SET status = 'IN_PROGRESS', started_at = COALESCE(started_at, NOW())
+        WHERE id = ?
+      `, [assignment.id]);
+
+      console.log(`✅ Updated assignment status to IN_PROGRESS`);
+    } else {
+      console.log(`ℹ️ Assignment ${assignment.id} already IN_PROGRESS, treating start as idempotent`);
+    }
 
     // Update bus location
     if (busId) {
-      await db.query('UPDATE buses SET current_lat = ?, current_lng = ?, last_updated = NOW() WHERE id = ?', 
+      await db.query('UPDATE buses SET current_lat = ?, current_lng = ? WHERE id = ?', 
         [latitude || 0, longitude || 0, busId]);
       console.log(`✅ Updated bus ${busId} location`);
     }
@@ -478,8 +692,14 @@ router.post('/:id/start', auth, async (req, res) => {
       console.warn('⚠️ active_trips update failed:', e.message);
     }
     
-    console.log(`✅ Trip started for schedule ${id}, assignment ${assignment.id}`);
-    res.json({ success: true, message: 'Trip started successfully', assignment_id: assignment.id });
+    const alreadyStarted = assignmentStatus === 'IN_PROGRESS';
+    console.log(`✅ Trip ${alreadyStarted ? 'already active' : 'started'} for schedule ${id}, assignment ${assignment.id}`);
+    res.json({
+      success: true,
+      message: alreadyStarted ? 'Trip already started' : 'Trip started successfully',
+      assignment_id: assignment.id,
+      already_started: alreadyStarted,
+    });
   } catch (error) {
     console.error('❌ Start trip error:', error);
     res.status(500).json({ success: false, error: 'Failed to start trip', details: error.message });
@@ -611,16 +831,21 @@ router.post('/:id/end', auth, async (req, res) => {
 router.get('/active-trips', async (req, res) => {
   try {
     const [trips] = await db.query(`
-      SELECT da.id as assignment_id, da.schedule_id, da.status, da.crowd_level, da.delay_minutes,
-             da.actual_departure_time, da.assigned_date,
+      SELECT da.id as assignment_id,
+             da.schedule_id,
+             da.status,
+             COALESCE(at.crowd_level, b.crowd_level, 0) as crowd_level,
+             COALESCE(at.delay_minutes, 0) as delay_minutes,
+             da.started_at as actual_departure_time, da.assigned_date,
              s.departure_time, s.arrival_time,
              r.route_name, r.origin, r.destination,
-             b.number_plate, b.bus_number, b.current_lat, b.current_lng, b.last_updated,
+             b.number_plate, b.bus_number, b.current_lat, b.current_lng,
              u.full_name as driver_name, u.phone as driver_phone
       FROM driver_assignments da
       INNER JOIN schedules s ON da.schedule_id = s.id
       INNER JOIN routes r ON s.route_id = r.id
       INNER JOIN buses b ON da.bus_id = b.id
+      LEFT JOIN active_trips at ON at.schedule_id = da.schedule_id AND at.status = 'STARTED'
       LEFT JOIN users u ON da.driver_id = u.id
       WHERE da.status = 'IN_PROGRESS'
         AND da.assigned_date = CURDATE()

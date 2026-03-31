@@ -3,6 +3,188 @@ const router = express.Router();
 const { auth, roleAuth } = require('../middleware/auth');
 const db = require('../config/database');
 
+function normalizePlate(value) {
+  return (value || '').toString().trim().toUpperCase();
+}
+
+function formatKaPlate(num) {
+  const safeNum = Number(num);
+  if (!Number.isFinite(safeNum)) return null;
+  return `KA-${safeNum}`;
+}
+
+async function getBusLocationById(busId) {
+  try {
+    const [withLastUpdated] = await db.query(
+      `SELECT
+        b.id,
+        b.bus_number,
+        b.current_lat as latitude,
+        b.current_lng as longitude,
+        b.current_lat,
+        b.current_lng,
+        b.status,
+        b.crowd_level,
+        b.next_stop,
+        b.last_updated,
+        b.delay_minutes,
+        0 as speed
+      FROM buses b
+      WHERE b.id = ?`,
+      [busId]
+    );
+    return withLastUpdated;
+  } catch (error) {
+    if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+
+    const [withoutLastUpdated] = await db.query(
+      `SELECT
+        b.id,
+        b.bus_number,
+        b.current_lat as latitude,
+        b.current_lng as longitude,
+        b.current_lat,
+        b.current_lng,
+        b.status,
+        b.crowd_level,
+        b.next_stop,
+        NULL as last_updated,
+        b.delay_minutes,
+        0 as speed
+      FROM buses b
+      WHERE b.id = ?`,
+      [busId]
+    );
+    return withoutLastUpdated;
+  }
+}
+
+async function getActiveBusesWithLocation(queryText) {
+  const baseSelect = `
+    SELECT
+      b.id as bus_id,
+      b.bus_number,
+      COALESCE(b.number_plate, b.bus_number) as number_plate,
+      b.bus_type,
+      s.route_id,
+      b.current_lat,
+      b.current_lng,
+      b.status,
+      b.crowd_level,
+      b.next_stop,
+      b.delay_minutes,
+      u.id as driver_id,
+      u.full_name as driver_name,
+      r.route_name,
+      r.origin,
+      r.destination,
+      depot.depot_name,
+      da.schedule_id,
+      da.started_at
+    FROM driver_assignments da
+    INNER JOIN buses b ON da.bus_id = b.id
+    INNER JOIN users u ON da.driver_id = u.id
+    LEFT JOIN schedules s ON da.schedule_id = s.id
+    LEFT JOIN routes r ON s.route_id = r.id
+    LEFT JOIN depots depot ON b.depot_id = depot.id
+    WHERE da.status = 'IN_PROGRESS'
+      AND b.is_active = 1
+      AND u.is_active = 1
+      AND b.current_lat IS NOT NULL
+      AND b.current_lng IS NOT NULL
+  `;
+
+  const params = [];
+  let searchClause = '';
+  if (queryText) {
+    searchClause = ` AND (
+      b.bus_number LIKE ? OR
+      b.number_plate LIKE ? OR
+      r.origin LIKE ? OR
+      r.destination LIKE ? OR
+      r.route_name LIKE ? OR
+      depot.depot_name LIKE ? OR
+      u.full_name LIKE ?
+    )`;
+    const searchTerm = `%${queryText}%`;
+    params.push(searchTerm, searchTerm, searchTerm, searchTerm, searchTerm, searchTerm, searchTerm);
+  }
+
+  try {
+    const sqlWithLastUpdated = `${baseSelect}
+      AND b.last_updated > DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+      ${searchClause}
+      ORDER BY b.last_updated DESC
+      LIMIT 50`;
+    const [rows] = await db.query(sqlWithLastUpdated, params);
+    return rows;
+  } catch (error) {
+    if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+  }
+
+  try {
+    const sqlWithUpdatedAt = `${baseSelect}
+      AND b.updated_at > DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+      ${searchClause}
+      ORDER BY b.updated_at DESC
+      LIMIT 50`;
+    const [rows] = await db.query(sqlWithUpdatedAt, params);
+    return rows;
+  } catch (error) {
+    if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+  }
+
+  const sqlWithoutTimestamp = `${baseSelect}
+    ${searchClause}
+    ORDER BY da.started_at DESC
+    LIMIT 50`;
+  const [rows] = await db.query(sqlWithoutTimestamp, params);
+  return rows;
+}
+
+async function ensureBusHasTrackablePlate(busId, driverId) {
+  const [rows] = await db.query(
+    `SELECT b.id, b.bus_number, b.number_plate,
+            u.username
+     FROM buses b
+     LEFT JOIN users u ON u.id = ?
+     WHERE b.id = ?
+     LIMIT 1`,
+    [driverId || null, busId]
+  );
+
+  if (!rows || rows.length === 0) return;
+
+  const bus = rows[0];
+  if (normalizePlate(bus.number_plate)) return;
+
+  const username = (bus.username || '').toString().trim().toLowerCase();
+  let candidate = null;
+
+  if (username === 'driver1') {
+    candidate = 'KA-5001';
+  } else if (username === 'driver2') {
+    candidate = 'KA-5002';
+  } else {
+    candidate = normalizePlate(bus.bus_number) || formatKaPlate(5000 + Number(bus.id || 0));
+  }
+
+  if (!candidate) {
+    candidate = formatKaPlate(9000 + Number(bus.id || 0));
+  }
+
+  const [exists] = await db.query(
+    'SELECT id FROM buses WHERE number_plate = ? AND id <> ? LIMIT 1',
+    [candidate, bus.id]
+  );
+
+  const finalPlate = exists && exists.length > 0
+    ? formatKaPlate(9000 + Number(bus.id || 0))
+    : candidate;
+
+  await db.query('UPDATE buses SET number_plate = ? WHERE id = ?', [finalPlate, bus.id]);
+}
+
 // Get all buses (with optional filters)
 router.get('/', auth, async (req, res) => {
   try {
@@ -110,6 +292,32 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
+// Get active buses with live driver locations (for real-time tracking)
+router.get('/active-with-location', auth, async (req, res) => {
+  try {
+    const { query } = req.query;
+    console.log('🔍 Active Bus Search Request:', { query });
+
+    const buses = await getActiveBusesWithLocation(query);
+    console.log(`✅ Found ${buses.length} active buses with live locations`);
+
+    res.json({
+      success: true,
+      data: buses,
+      message:
+        buses.length === 0
+          ? 'No active buses found with drivers on duty'
+          : `${buses.length} active bus(es) found`,
+    });
+  } catch (error) {
+    console.error('Active buses error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch active buses',
+    });
+  }
+});
+
 // Get bus by ID
 router.get('/:id', auth, async (req, res) => {
   try {
@@ -127,23 +335,7 @@ router.get('/:id', auth, async (req, res) => {
 // Get bus location with crowd info
 router.get('/:id/location', auth, async (req, res) => {
   try {
-    const [buses] = await db.query(`
-      SELECT 
-        b.id,
-        b.bus_number,
-        b.current_lat as latitude,
-        b.current_lng as longitude,
-        b.current_lat,
-        b.current_lng,
-        b.status,
-        b.crowd_level,
-        b.next_stop,
-        b.last_updated,
-        b.delay_minutes,
-        0 as speed
-      FROM buses b
-      WHERE b.id = ?
-    `, [req.params.id]);
+    const buses = await getBusLocationById(req.params.id);
     
     if (buses.length === 0) {
       return res.status(404).json({ error: 'Bus not found' });
@@ -256,6 +448,8 @@ router.put('/:id/driver', auth, roleAuth('DEPOT', 'SUPER_ADMIN'), async (req, re
       [driverId, drivers[0].username, req.params.id]
     );
 
+    await ensureBusHasTrackablePlate(req.params.id, driverId);
+
     res.json({ message: 'Driver assigned successfully' });
   } catch (error) {
     console.error('Assign driver error:', error);
@@ -277,6 +471,7 @@ router.get('/active-with-location', auth, async (req, res) => {
         b.bus_number,
         COALESCE(b.number_plate, b.bus_number) as number_plate,
         b.bus_type,
+        s.route_id,
         b.current_lat,
         b.current_lng,
         b.last_updated as last_location_update,

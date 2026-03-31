@@ -357,8 +357,11 @@ router.get('/routes/:routeId/details', auth, async (req, res) => {
 
   try {
     const [route] = await db.query(
-      'SELECT * FROM routes WHERE id = ?',
-      [routeId]
+      `SELECT *
+       FROM routes
+       WHERE id = ? OR route_id = ?
+       LIMIT 1`,
+      [routeId, routeId]
     );
 
     if (route.length === 0) {
@@ -368,20 +371,25 @@ router.get('/routes/:routeId/details', auth, async (req, res) => {
       });
     }
 
+    const resolvedRoute = route[0];
+
     const [stops] = await db.query(
-      `SELECT * FROM route_stops WHERE route_id = ? ORDER BY stop_order ASC`,
-      [routeId]
+      `SELECT *
+       FROM route_stops
+       WHERE route_id = ? OR route_id = ?
+       ORDER BY stop_order ASC`,
+      [resolvedRoute.id, resolvedRoute.route_id]
     );
 
     res.json({
       success: true,
-      route: route[0],
+      route: resolvedRoute,
       stops: stops.map(s => ({
         id: s.id,
         stop_name: s.stop_name,
         order: s.stop_order,
-        lat: parseFloat(s.latitude),
-        lng: parseFloat(s.longitude),
+        lat: Number.isFinite(Number(s.latitude)) ? parseFloat(s.latitude) : null,
+        lng: Number.isFinite(Number(s.longitude)) ? parseFloat(s.longitude) : null,
         minutes_from_origin: s.estimated_minutes_from_origin
       }))
     });
